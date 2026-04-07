@@ -25,15 +25,15 @@ SEND_DELAY_SECONDS = int(os.getenv("SEND_DELAY_SECONDS", "3"))
 # ---------------------------------------------------------------------------
 # Sheet column indices (0-based)
 # ---------------------------------------------------------------------------
-COL_YOUTUBE_LINK = 0    # A: YouTube channel link
-COL_CREATOR_NAME = 1    # B: Creator name
+COL_YOUTUBE_LINK = 0    # A: YouTube channel link / Channel Name
+COL_CREATOR_NAME = 1    # B: Name of creator
 COL_EMAIL = 2           # C: Creator/POC email
 COL_SEND = 3            # D: "First Email" checkbox
-COL_STATUS = 4          # E: Status (Sent / Failed)
-COL_SENT_AT = 5         # F: Sent timestamp
-COL_ERROR = 6           # G: Error log
 
-TOTAL_COLUMNS = 7
+TOTAL_COLUMNS = 4       # Only read/write columns A-D — don't touch E, F, G+
+
+# Local sent log to prevent double-emailing across restarts
+SENT_LOG_PATH = "sent_log.txt"
 
 # Sheet tabs to watch
 SHEET_NAMES = [

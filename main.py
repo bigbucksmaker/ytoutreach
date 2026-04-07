@@ -21,7 +21,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def process_send(sheets_service, gmail_service, sheet_name: str, row_index: int, row: list):
+def process_send(sheets_service, gmail_service, sheet_name: str, row_index: int, row: list, sent_log: set):
     """Send the partnership email for a checked row."""
     row = sheet_manager.pad_row(row)
 
@@ -30,7 +30,17 @@ def process_send(sheets_service, gmail_service, sheet_name: str, row_index: int,
     youtube_link = row[config.COL_YOUTUBE_LINK].strip()
 
     if not email:
-        sheet_manager.mark_error(sheets_service, sheet_name, row_index, "No email address")
+        logger.warning("[%s] Row %d has no email, skipping", sheet_name, row_index + 2)
+        sheet_manager.uncheck_send(sheets_service, sheet_name, row_index)
+        return
+
+    # Double-send protection: check sent log
+    if sheet_manager.was_already_sent(sent_log, sheet_name, email):
+        logger.warning(
+            "[%s] Already sent to %s — skipping (duplicate protection)",
+            sheet_name, email,
+        )
+        sheet_manager.uncheck_send(sheets_service, sheet_name, row_index)
         return
 
     logger.info(
@@ -41,10 +51,13 @@ def process_send(sheets_service, gmail_service, sheet_name: str, row_index: int,
     result = send_email(gmail_service, creator_name, email)
 
     if result["success"]:
-        sheet_manager.mark_sent(sheets_service, sheet_name, row_index)
+        # Record in sent log FIRST (survives crashes), then uncheck
+        sheet_manager.record_sent(sheet_name, email)
+        sent_log.add(sheet_manager._sent_log_key(sheet_name, email))
+        sheet_manager.uncheck_send(sheets_service, sheet_name, row_index)
         logger.info("Sent successfully to %s", email)
     else:
-        sheet_manager.mark_error(sheets_service, sheet_name, row_index, result["error"])
+        sheet_manager.uncheck_send(sheets_service, sheet_name, row_index)
         logger.error("Send failed for %s: %s", email, result["error"])
 
 
@@ -68,6 +81,9 @@ def run_polling_loop():
     sheets_service = sheet_manager.get_sheets_service()
     gmail_service = sheet_manager.get_gmail_service()
 
+    # Load sent log from disk (persists across restarts)
+    sent_log = sheet_manager.load_sent_log()
+    logger.info("Loaded sent log: %d previous sends recorded", len(sent_log))
     logger.info("Authenticated. Watching spreadsheet...")
 
     while True:
@@ -81,11 +97,10 @@ def run_polling_loop():
 
                 for row_index, row in ready:
                     try:
-                        process_send(sheets_service, gmail_service, sheet_name, row_index, row)
+                        process_send(sheets_service, gmail_service, sheet_name, row_index, row, sent_log)
                         time.sleep(config.SEND_DELAY_SECONDS)
                     except Exception as e:
                         logger.exception("[%s] Error on row %d: %s", sheet_name, row_index + 2, e)
-                        sheet_manager.mark_error(sheets_service, sheet_name, row_index, str(e))
 
             except Exception as e:
                 logger.exception("[%s] Polling error: %s", sheet_name, e)

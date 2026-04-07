@@ -42,7 +42,8 @@ def get_gmail_service():
 
 
 def read_all_rows(service, sheet_name: str) -> list:
-    sheet_range = "'{name}'!A2:G".format(name=sheet_name)
+    """Read columns A-D only — never touch E, F, G or beyond."""
+    sheet_range = "'{name}'!A2:D".format(name=sheet_name)
     result = (
         service.spreadsheets()
         .values()
@@ -60,47 +61,57 @@ def _col_letter(col_idx: int) -> str:
     return chr(ord("A") + col_idx)
 
 
-def update_cells(service, sheet_name: str, row_index: int, updates: dict):
+def uncheck_send(service, sheet_name: str, row_index: int):
+    """Uncheck the 'First Email' checkbox (column D) after sending."""
     sheet_row = row_index + 2
-    data = []
-    for col_idx, value in updates.items():
-        col_letter = _col_letter(col_idx)
-        cell_range = "'{sheet}'!{col}{row}".format(
-            sheet=sheet_name, col=col_letter, row=sheet_row
-        )
-        data.append({"range": cell_range, "values": [[value]]})
-    if data:
-        service.spreadsheets().values().batchUpdate(
-            spreadsheetId=config.GOOGLE_SHEET_ID,
-            body={"valueInputOption": "USER_ENTERED", "data": data},
-        ).execute()
-
-
-def mark_sent(service, sheet_name: str, row_index: int):
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    update_cells(service, sheet_name, row_index, {
-        config.COL_STATUS: "Sent",
-        config.COL_SENT_AT: now,
-        config.COL_SEND: "FALSE",
-    })
-
-
-def mark_error(service, sheet_name: str, row_index: int, error_msg: str):
-    update_cells(service, sheet_name, row_index, {
-        config.COL_STATUS: "Failed",
-        config.COL_ERROR: error_msg,
-        config.COL_SEND: "FALSE",
-    })
+    cell_range = "'{sheet}'!D{row}".format(sheet=sheet_name, row=sheet_row)
+    service.spreadsheets().values().update(
+        spreadsheetId=config.GOOGLE_SHEET_ID,
+        range=cell_range,
+        valueInputOption="USER_ENTERED",
+        body={"values": [["FALSE"]]},
+    ).execute()
 
 
 def get_ready_to_send(rows: list) -> list:
-    """Find rows where the checkbox is checked and not already sent."""
+    """Find rows where the checkbox is checked and email exists."""
     results = []
     for i, row in enumerate(rows):
         row = pad_row(row)
         send_flag = row[config.COL_SEND].strip().upper()
-        status = row[config.COL_STATUS].strip()
         email = row[config.COL_EMAIL].strip()
-        if send_flag == "TRUE" and status != "Sent" and email:
+        if send_flag == "TRUE" and email:
             results.append((i, row))
     return results
+
+
+# ---------------------------------------------------------------------------
+# Sent log — local file that tracks every email sent, survives restarts
+# ---------------------------------------------------------------------------
+
+def _sent_log_key(sheet_name: str, email: str) -> str:
+    """Unique key for a sent email: tab + email address."""
+    return "{}|{}".format(sheet_name, email.lower().strip())
+
+
+def load_sent_log() -> set:
+    """Load the set of already-sent keys from disk."""
+    if not os.path.exists(config.SENT_LOG_PATH):
+        return set()
+    with open(config.SENT_LOG_PATH, "r") as f:
+        return set(line.strip() for line in f if line.strip())
+
+
+def record_sent(sheet_name: str, email: str):
+    """Append a sent record to the log file."""
+    key = _sent_log_key(sheet_name, email)
+    with open(config.SENT_LOG_PATH, "a") as f:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        f.write("{} # {}\n".format(key, now))
+    logger.info("Recorded sent: %s", key)
+
+
+def was_already_sent(sent_log: set, sheet_name: str, email: str) -> bool:
+    """Check if we've already sent to this email on this tab."""
+    key = _sent_log_key(sheet_name, email)
+    return key in sent_log
